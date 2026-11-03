@@ -3,14 +3,17 @@ import uuid
 import json
 import cherrypy
 import pymysql
+import random
+
 
 from helpers.helper_locality import HelperLocality
 
+from utils.convert import Convert
 from utils.decorators import tools
 from utils.query import _OR, _AND, Query
 from utils.utils import Utils
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from models.serie import Serie
 
 from models.document import Document
@@ -94,6 +97,14 @@ class MapLodgings(object):
             "/lodgings/search",
             controller=self,
             action="search_lodgings",
+            conditions=dict(method=["GET", "OPTIONS"]),
+        )
+
+        mapper.connect(
+            "get_lodgings_next_availability",
+            "/lodgings/next-availability",
+            controller=self,
+            action="get_lodgings_next_availability",
             conditions=dict(method=["GET", "OPTIONS"]),
         )
 
@@ -795,6 +806,234 @@ class MapLodgings(object):
             "check_out": check_out,
             "nights": nights,
             "guests": guests,
+            "results": results,
+            "total_rows": total_rows,
+        }
+
+    # -------------------------------------------------------------------------
+    # LODGINGS NEXT AVAILABILITY
+    # -------------------------------------------------------------------------
+
+    @tools.cors
+    @cherrypy.tools.json_out()
+    def get_lodgings_next_availability(self, **kwargs):
+
+        convert = Convert()
+
+        randomize = convert.str2bool(
+            kwargs.get("random", False),
+        )
+
+        limit = convert.str2int(kwargs.get("limit", 10))
+        nights = convert.str2int(kwargs.get("nights", 2))
+        days_ahead = convert.str2int(kwargs.get("days_ahead", 90))
+
+        if not isinstance(randomize, bool):
+            raise cherrypy.HTTPError(400, "Invalid random parameter")
+
+        for name, value, minimum, maximum in [
+            ("limit", limit, 1, 100),
+            ("nights", nights, 1, 30),
+            ("days_ahead", days_ahead, 1, 365),
+        ]:
+            if isinstance(value, bool) or not isinstance(value, int) or not minimum <= value <= maximum:
+                raise cherrypy.HTTPError(
+                    400,
+                    "{} must be between {} and {}".format(name, minimum, maximum),
+                )
+
+        today = datetime.now(timezone.utc).date()
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+
+        # days_ahead is the maximum check-in offset.
+        # Include the full stay for the last possible check-in.
+        horizon_end = today + timedelta(days=days_ahead + nights)
+
+        conn = Lodging().get_connection()
+
+        # ---------------------------------------------------------------------
+        # Active lodgings
+        # ---------------------------------------------------------------------
+
+        query = Query(model=Lodging())
+
+        query.where({"status": "active"})
+
+        if randomize:
+            query.order_by_random()
+        else:
+            query.order_by(["+code"])
+
+        lodgings = query.all(
+            collection=False,
+            conn=conn,
+        )
+
+        # ---------------------------------------------------------------------
+        # Blocking reservations
+        # ---------------------------------------------------------------------
+
+        reservations = (
+            LodgingReservation()
+            .where(
+                _OR(
+                    {"status": "confirmed"},
+                    _AND(
+                        {"status": "pending_payment"},
+                        {
+                            "expires_at": now,
+                            "op": "gt",
+                        },
+                    ),
+                ),
+                {
+                    "check_in": horizon_end.strftime("%Y-%m-%d"),
+                    "op": "lt",
+                },
+                {
+                    "check_out": today.strftime("%Y-%m-%d"),
+                    "op": "gt",
+                },
+            )
+            .all(
+                collection=False,
+                conn=conn,
+                ignore_limit=True,
+            )
+        )
+
+        # ---------------------------------------------------------------------
+        # Group blocked intervals by lodging
+        # ---------------------------------------------------------------------
+
+        blocked = {}
+
+        for reservation in reservations:
+
+            lodging_id = reservation["lodging_id"]
+
+            check_in = reservation["check_in"]
+            check_out = reservation["check_out"]
+
+            if isinstance(check_in, datetime):
+                check_in = check_in.date()
+            elif isinstance(check_in, str):
+                check_in = datetime.strptime(check_in[:10], "%Y-%m-%d").date()
+
+            if isinstance(check_out, datetime):
+                check_out = check_out.date()
+            elif isinstance(check_out, str):
+                check_out = datetime.strptime(check_out[:10], "%Y-%m-%d").date()
+
+            blocked.setdefault(lodging_id, []).append((check_in, check_out))
+
+        # ---------------------------------------------------------------------
+        # Find earliest available stay
+        # ---------------------------------------------------------------------
+
+        results = []
+
+        for lodging in lodgings:
+
+            lodging_id = lodging["lodging_id"]
+
+            intervals = sorted(
+                blocked.get(lodging_id, []),
+                key=lambda item: item[0],
+            )
+
+            candidate = today
+            last_check_in = today + timedelta(days=days_ahead)
+
+            for start, end in intervals:
+
+                candidate_end = candidate + timedelta(days=nights)
+
+                # The candidate fits before this reservation.
+                if candidate_end <= start:
+                    break
+
+                # This reservation overlaps the candidate.
+                if candidate < end and candidate_end > start:
+                    candidate = end
+
+                if candidate > last_check_in:
+                    break
+
+            if candidate > last_check_in:
+                continue
+
+            check_out = candidate + timedelta(days=nights)
+
+            item = dict(lodging)
+
+            item["check_in"] = candidate.strftime("%Y-%m-%d")
+            item["check_out"] = check_out.strftime("%Y-%m-%d")
+            item["nights"] = nights
+            item["available"] = True
+
+            item["subtotal"] = float(item.get("price_per_night", 0) or 0) * nights
+
+            results.append(item)
+
+        # ---------------------------------------------------------------------
+        # Ordering and limit
+        # ---------------------------------------------------------------------
+
+        total_rows = len(results)
+
+        if not randomize:
+            results.sort(
+                key=lambda item: (
+                    item["check_in"],
+                    float(item.get("price_per_night", 0) or 0),
+                    str(item.get("code", "")),
+                )
+            )
+
+        results = results[:limit]
+
+        # ---------------------------------------------------------------------
+        # Enrich results like search_lodgings
+        # ---------------------------------------------------------------------
+
+        for item in results:
+
+            lodging_id = item["lodging_id"]
+
+            amenities = (
+                LodgingAmenity()
+                .where(
+                    {
+                        "amenity_id": (
+                            LodgingAmenityAssignment()
+                            .fields(["amenity_id"])
+                            .where({"lodging_id": lodging_id})
+                            .sql(remove_offset_limit=True)
+                        ),
+                        "op": "in",
+                    }
+                )
+                .all(
+                    collection=False,
+                    conn=conn,
+                )
+            )
+
+            item["amenities"] = amenities
+
+            item.update(
+                HelperLocality.get(
+                    item=item,
+                    conn=conn,
+                )
+            )
+
+        return {
+            "random": randomize,
+            "limit": limit,
+            "nights": nights,
+            "days_ahead": days_ahead,
             "results": results,
             "total_rows": total_rows,
         }

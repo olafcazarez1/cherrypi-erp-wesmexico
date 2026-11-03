@@ -650,6 +650,15 @@ class Query:
 
         return self
 
+    def order_by_random(self):
+        self._order_by.append(
+            {
+                "ord": "",
+                "val": "RAND()",
+            }
+        )
+        return self
+
     def __order_by_sql(self) -> str:
         """Create order by SQL statement
 
