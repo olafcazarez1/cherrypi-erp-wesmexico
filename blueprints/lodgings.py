@@ -321,6 +321,48 @@ class MapLodgings(object):
 
         response.update(HelperLocality.get(item=response, conn=conn))
 
+        # ---------------------------------------------------------------------
+        # Blocked reservation ranges
+        # ---------------------------------------------------------------------
+
+        now = datetime.utcnow()
+        today = now.date()
+
+        reservations = (
+            LodgingReservation()
+            .where(
+                {"lodging_id": lodging_id},
+                _OR(
+                    {"status": "confirmed"},
+                    _AND(
+                        {"status": "pending_payment"},
+                        {
+                            "expires_at": now,
+                            "op": "gt",
+                        },
+                    ),
+                ),
+                {
+                    "check_out": today.strftime("%Y-%m-%d"),
+                    "op": "gt",
+                },
+            )
+            .order_by(["+check_in"])
+            .all(
+                collection=False,
+                conn=conn,
+                ignore_limit=True,
+            )
+        )
+
+        response["blocked_ranges"] = [
+            {
+                "check_in": reservation["check_in"],
+                "check_out": reservation["check_out"],
+            }
+            for reservation in reservations
+        ]
+
         return response
 
     # -------------------------------------------------------------------------
