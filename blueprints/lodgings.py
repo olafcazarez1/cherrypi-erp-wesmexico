@@ -108,6 +108,14 @@ class MapLodgings(object):
             conditions=dict(method=["GET", "OPTIONS"]),
         )
 
+        mapper.connect(
+            "get_lodgings_destinations",
+            "/lodgings/destinations",
+            controller=self,
+            action="get_lodgings_destinations",
+            conditions=dict(method=["GET", "OPTIONS"]),
+        )
+
         # Reservation
 
         mapper.connect(
@@ -1078,6 +1086,36 @@ class MapLodgings(object):
             "days_ahead": days_ahead,
             "results": results,
             "total_rows": total_rows,
+        }
+
+    @tools.cors
+    @cherrypy.tools.json_out()
+    def get_lodgings_destinations(self, **kwargs):
+
+        conn = Lodging().get_connection()
+
+        sql = ("""
+                SELECT DISTINCT `state_id`, `municipality_id`
+                FROM `{table}`
+                WHERE
+                    `status` = 'active'
+            """).format(table=Lodging()._TABLE)
+
+        args = []
+        results = conn.execute(sql, *args, connection=None)
+
+        for item in results:
+
+            item.update(
+                HelperLocality.get(
+                    item=item,
+                    conn=conn,
+                )
+            )
+
+        return {
+            "results": results,
+            "total_rows": len(results),
         }
 
     @tools.cors
