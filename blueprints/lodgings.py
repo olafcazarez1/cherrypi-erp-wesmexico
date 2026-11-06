@@ -1095,7 +1095,7 @@ class MapLodgings(object):
         conn = Lodging().get_connection()
 
         sql = ("""
-                SELECT DISTINCT `state_id`, `municipality_id`
+                SELECT DISTINCT `state_id`, `municipality_id`, `locality_id`
                 FROM `{table}`
                 WHERE
                     `status` = 'active'
