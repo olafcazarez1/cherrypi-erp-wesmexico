@@ -24,6 +24,7 @@ from blueprints.taxes import MapTaxes
 from blueprints.brands import MapBrands
 from blueprints.warehouses import MapWarehouses
 from blueprints.products import MapProducts
+from blueprints.sales_promotions import MapSalesPromotions
 from blueprints.shopping_cart import MapShoppingCart
 from blueprints.quote_document import MapQuoteDocument
 from blueprints.sale_document import MapSaleDocument
@@ -124,6 +125,7 @@ def main():
     m_orders = MapDeliveryOrders()
     m_invoices = MapInvoiceDocument()
     m_purchase_orders = MapPurchaseOrderDocument()
+    m_sales_promotions = MapSalesPromotions()
     m_helpers = MapHelpers()
 
     m_divisions = MapDivisions()
@@ -157,6 +159,7 @@ def main():
     m_orders.init(mapping)
     m_invoices.init(mapping)
     m_purchase_orders.init(mapping)
+    m_sales_promotions.init(mapping)
     m_helpers.init(mapping)
 
     m_divisions.init(mapping)
